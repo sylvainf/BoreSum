@@ -122,7 +122,7 @@
             <div class="form-group">
                 <label>Modèle LLM :</label>
                 <select name="model">
-                    <option value="mistral" selected>Mistral Small 3.2 24B </option>
+                    <option value="gemma" selected>Google Gemma 4 31B</option>
                     <option value="gpt">OpenAI GPT-OSS 120B </option>
                 </select>
             </div>
@@ -169,9 +169,6 @@
     </div>
 
     <script>
-        // Logique Javascript inchangée pour le WebSocket (voir version précédente)
-        // ... (Inclure ici le script JS complet fourni précédemment) ...
-        
         function switchTab(type) {
             document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
             document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
@@ -187,38 +184,65 @@
         }
 
         let ws = null;
+        let received = 0;        // nombre de messages déjà reçus (pour la reprise après coupure)
+        let jobRunning = false;  // un traitement est en cours côté serveur
+        let finished = false;
+
+        function addLog(text, isError) {
+            const logBox = document.getElementById('log-container');
+            logBox.style.display = 'block';
+            const div = document.createElement('div');
+            div.textContent = text;
+            if (isError) div.style.color = '#e74c3c';
+            logBox.appendChild(div);
+            logBox.scrollTop = logBox.scrollHeight;
+        }
+
+        function resetButton() {
+            const btn = document.getElementById('btn-submit');
+            btn.disabled = false;
+            btn.textContent = "Réessayer";
+        }
+
         function initWebSocket() {
             const uid = document.getElementById('client_id').value;
-            const logBox = document.getElementById('log-container');
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = `${protocol}//${window.location.host}/ws/${uid}`;
-            
+            // since : le serveur renvoie uniquement les messages manqués pendant la coupure
+            const wsUrl = `${protocol}//${window.location.host}/ws/${uid}?since=${received}`;
+
             ws = new WebSocket(wsUrl);
             ws.onopen = () => console.log("WebSocket connecté");
-            
-            ws.onmessage = (event) => {
-                try {
-                    if (event.data.trim().startsWith('{')) {
-                        const data = JSON.parse(event.data);
-                        if (data.type === 'result') {
-                            document.open();
-                            document.write(data.html);
-                            document.close();
-                            ws.close();
-                            return;
-                        }
-                    }
-                } catch(e) { }
 
-                if (logBox.style.display !== 'block') logBox.style.display = 'block';
-                const div = document.createElement('div');
-                div.textContent = "> " + event.data;
-                logBox.appendChild(div);
-                logBox.scrollTop = logBox.scrollHeight;
+            ws.onmessage = (event) => {
+                received++;
+                let data = null;
+                if (event.data.trim().startsWith('{')) {
+                    try { data = JSON.parse(event.data); } catch(e) { }
+                }
+                if (data && data.type === 'result') {
+                    finished = true;
+                    ws.send("done");
+                    ws.close();
+                    document.open();
+                    document.write(data.html);
+                    document.close();
+                    return;
+                }
+                if (data && data.type === 'error') {
+                    jobRunning = false;
+                    addLog("> " + data.message, true);
+                    resetButton();
+                    return;
+                }
+                addLog("> " + event.data);
             };
 
-            ws.onerror = (e) => {
-                logBox.innerHTML += '<div style="color:#e74c3c">❌ Erreur WebSocket</div>';
+            // Reconnexion automatique : un traitement long ne doit pas être perdu
+            // si le proxy ou le réseau coupe la connexion.
+            ws.onclose = () => {
+                if (finished) return;
+                if (jobRunning) addLog("⚠️ Connexion interrompue, reconnexion...", true);
+                setTimeout(initWebSocket, 2000);
             };
         }
 
@@ -240,15 +264,16 @@
 
                 if (response.ok) {
                     const json = await response.json();
-                    logBox.innerHTML += `<div>✅ ${json.message}. Attente des résultats...</div>`;
+                    jobRunning = true;
+                    addLog(`✅ ${json.message}. Attente des résultats...`);
                 } else {
                     const errText = await response.text();
-                    logBox.innerHTML += `<div style="color:#e74c3c">❌ Erreur HTTP: ${errText}</div>`;
+                    addLog(`❌ Erreur HTTP: ${errText}`, true);
                     btn.disabled = false;
                     btn.textContent = "Réessayer";
                 }
             } catch (e) {
-                logBox.innerHTML += `<div style="color:#e74c3c">❌ Exception JS: ${e.message}</div>`;
+                addLog(`❌ Exception JS: ${e.message}`, true);
                 btn.disabled = false;
                 btn.textContent = "Réessayer";
             }

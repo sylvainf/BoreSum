@@ -1,177 +1,213 @@
 import os
 import shutil
+import time
 import uuid
 import uvicorn
 import asyncio
 import json
-from fastapi import FastAPI, UploadFile, File, Form, Request, WebSocket, WebSocketDisconnect, BackgroundTasks
+import secrets
+import tempfile
+import traceback
+from fastapi import FastAPI, UploadFile, File, Form, Request, WebSocket, WebSocketDisconnect, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-from fastapi.staticfiles import StaticFiles
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 import audio2reu
 
 app = FastAPI()
 templates = Jinja2Templates(directory="templates")
+security = HTTPBasic()
 
-# Gestionnaire de connexions WebSocket
+# --- AUTHENTIFICATION ---
+def check_auth(credentials: HTTPBasicCredentials = Depends(security)):
+    """
+    Vérifie uniquement le mot de passe via Basic Auth.
+    Le login est ignoré (l'utilisateur peut mettre ce qu'il veut ou laisser vide).
+    """
+    # Mot de passe attendu
+    correct_password = os.getenv("APP_PASSWORD", "secret")
+
+    # Comparaison sécurisée uniquement sur le mot de passe
+    # (en bytes : compare_digest refuse les str non-ASCII)
+    is_correct_password = secrets.compare_digest(
+        credentials.password.encode("utf-8"), correct_password.encode("utf-8")
+    )
+
+    if not is_correct_password:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Mot de passe incorrect",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return credentials.username
+
+# --- GESTION WEBSOCKET ---
+HISTORY_TTL = 2 * 3600  # secondes pendant lesquelles un résultat non récupéré est conservé
+
 class ConnectionManager:
+    """
+    Garde l'historique des messages de chaque client : si le WebSocket tombe pendant
+    un traitement long, le navigateur se reconnecte et reçoit ce qu'il a manqué
+    (y compris le résultat final) au lieu de tout perdre.
+    """
     def __init__(self):
         self.active_connections: dict[str, WebSocket] = {}
+        self.history: dict[str, list[str]] = {}
+        self.last_activity: dict[str, float] = {}
 
-    async def connect(self, websocket: WebSocket, client_id: str):
+    async def connect(self, websocket: WebSocket, client_id: str, since: int = 0):
         await websocket.accept()
         self.active_connections[client_id] = websocket
+        for message in self.history.get(client_id, [])[since:]:
+            await websocket.send_text(message)
 
-    def disconnect(self, client_id: str):
-        if client_id in self.active_connections:
-            del self.active_connections[client_id]
+    def disconnect(self, client_id: str, websocket: WebSocket = None):
+        # Ne pas supprimer une connexion plus récente du même client (reconnexion)
+        if websocket is None or self.active_connections.get(client_id) is websocket:
+            self.active_connections.pop(client_id, None)
+
+    def forget(self, client_id: str):
+        self.history.pop(client_id, None)
+        self.last_activity.pop(client_id, None)
+
+    def purge_old(self):
+        limit = time.time() - HISTORY_TTL
+        for client_id in [c for c, t in self.last_activity.items() if t < limit]:
+            self.forget(client_id)
 
     async def send_log(self, message: str, client_id: str):
-        if client_id in self.active_connections:
-            await self.active_connections[client_id].send_text(message)
-    
+        self.history.setdefault(client_id, []).append(message)
+        self.last_activity[client_id] = time.time()
+        websocket = self.active_connections.get(client_id)
+        if websocket:
+            try:
+                await websocket.send_text(message)
+            except Exception:
+                # Client déconnecté : le traitement continue, il rattrapera à la reconnexion
+                self.disconnect(client_id, websocket)
+
     async def send_json(self, data: dict, client_id: str):
-        if client_id in self.active_connections:
-            await self.active_connections[client_id].send_text(json.dumps(data))
+        await self.send_log(json.dumps(data), client_id)
 
 manager = ConnectionManager()
 
+# --- ROUTES ---
+
 @app.get("/", response_class=HTMLResponse)
-async def read_root(request: Request):
-    return templates.TemplateResponse("index.html", {
-        "request": request, 
+async def read_root(request: Request, username: str = Depends(check_auth)): # <--- Protection ici
+    return templates.TemplateResponse(request, "index.html", {
         "uid": str(uuid.uuid4()),
         "default_prompt": audio2reu.DEFAULT_SUMMARY_PROMPT
     })
 
 @app.websocket("/ws/{client_id}")
-async def websocket_endpoint(websocket: WebSocket, client_id: str):
-    await manager.connect(websocket, client_id)
+async def websocket_endpoint(websocket: WebSocket, client_id: str, since: int = 0):
+    # Note: Les WebSockets ne supportent pas headers d'auth facilement.
+    # La sécurité repose sur le fait que la page initiale ("/") est protégée
+    # et que client_id est un UUID aléatoire non devinable.
+    # `since` = nombre de messages déjà reçus par le client (reprise après coupure).
+    await manager.connect(websocket, client_id, max(0, since))
     try:
         while True:
-            await websocket.receive_text()
+            # Le client envoie "done" une fois le résultat affiché : on libère la mémoire
+            if await websocket.receive_text() == "done":
+                manager.forget(client_id)
     except WebSocketDisconnect:
-        manager.disconnect(client_id)
+        manager.disconnect(client_id, websocket)
 
 # Fonction de traitement de fond (Background Task)
 async def process_background_task(
-    client_id: str,
-    inputType: str,
-    temp_filename: str,
-    rawText: str,
-    language: str,
-    model: str,
-    customPrompt: str,
-    whisperPrompt: str,
-    original_filename: str,
-    request: Request
+    client_id: str, inputType: str, temp_filename: str, rawText: str,
+    language: str, model: str, customPrompt: str, whisperPrompt: str,
+    original_filename: str
 ):
-    # Adaptateur pour que audio2reu puisse envoyer des logs au bon client
     class WebSocketAdapter:
         async def send_text(self, msg: str):
             await manager.send_log(msg, client_id)
-            
+
     ws_adapter = WebSocketAdapter()
     transcript = ""
-    
+    started = time.time()
+
     try:
-        # Étape 1 : Obtenir le texte
         if inputType == "audio":
             try:
                 transcript = await audio2reu.transcribe_audio(
-                    temp_filename, 
-                    language=language, 
-                    websocket=ws_adapter,
-                    whisper_prompt=whisperPrompt
+                    temp_filename, language=language,
+                    websocket=ws_adapter, whisper_prompt=whisperPrompt
                 )
             finally:
-                # Nettoyage du fichier temporaire
                 if temp_filename and os.path.exists(temp_filename):
                     await asyncio.to_thread(os.remove, temp_filename)
+            if not transcript.strip():
+                raise RuntimeError("La transcription est vide (audio silencieux ou illisible ?).")
         else:
             transcript = rawText
             await ws_adapter.send_text("📝 Texte brut reçu directement.")
 
-        # Étape 2 : Résumé
         summary = await audio2reu.generate_compte_rendu(
-            transcript, 
-            model_key=model, 
-            custom_prompt=customPrompt, 
-            websocket=ws_adapter
+            transcript, model_key=model, custom_prompt=customPrompt, websocket=ws_adapter
         )
-        
-        await ws_adapter.send_text("🚀 Traitement terminé ! Envoi du résultat...")
 
-        # Génération du HTML final
-        result_html = templates.TemplateResponse("result.html", {
-            "request": request,
+        await ws_adapter.send_text(f"🚀 Traitement terminé en {time.time() - started:.0f} s ! Envoi du résultat...")
+
+        result_html = templates.get_template("result.html").render({
             "filename": original_filename,
             "transcript": transcript,
             "summary": summary
-        }).body.decode("utf-8")
+        })
 
-        # Envoi du résultat via WebSocket (format JSON spécial)
-        await manager.send_json({
-            "type": "result",
-            "html": result_html
-        }, client_id)
+        await manager.send_json({"type": "result", "html": result_html}, client_id)
 
     except Exception as e:
-        error_msg = f"❌ ERREUR SERVEUR : {str(e)}"
-        print(error_msg)
-        await ws_adapter.send_text(error_msg)
+        traceback.print_exc()
+        # Message JSON typé : le navigateur réactive le bouton pour permettre un nouvel essai
+        await manager.send_json({"type": "error", "message": f"❌ ERREUR SERVEUR : {e}"}, client_id)
 
 @app.post("/process")
 async def process_data(
-    request: Request,
-    background_tasks: BackgroundTasks, # Injection des tâches de fond
+    background_tasks: BackgroundTasks,
+    username: str = Depends(check_auth), # <--- Protection ici aussi
     client_id: str = Form(...),
     inputType: str = Form(...),
     file: UploadFile = File(None),
     rawText: str = Form(None),
     language: str = Form("fr"),
-    model: str = Form("mistral"),
+    model: str = Form("gemma"),
     customPrompt: str = Form(None),
     whisperPrompt: str = Form(None)
 ):
-    """
-    Endpoint asynchrone : Sauvegarde le fichier et lance le traitement en arrière-plan.
-    Retourne immédiatement 202 Accepted.
-    """
     temp_filename = None
     original_filename = "Texte brut"
 
     if inputType == "audio":
         if not file or not file.filename:
             return JSONResponse({"error": "Aucun fichier fourni"}, status_code=400)
-        
+
         original_filename = file.filename
         ext = os.path.splitext(file.filename)[1]
-        temp_filename = os.path.join("/tmp", f"temp_{uuid.uuid4()}{ext}")
-        
-        # Sauvegarde le fichier (Bloquant ou quasi, mais rapide)
-        # On utilise shutil dans un thread pour être sûr
+        temp_filename = os.path.join(tempfile.gettempdir(), f"temp_{uuid.uuid4()}{ext}")
+
         try:
             with open(temp_filename, "wb") as buffer:
-                # Lecture en mémoire pour uploadfile, puis écriture
-                # Pour les gros fichiers, copyfileobj est mieux
                 await asyncio.to_thread(shutil.copyfileobj, file.file, buffer)
         except Exception as e:
-             return JSONResponse({"error": f"Erreur upload: {str(e)}"}, status_code=500)
+            if os.path.exists(temp_filename):
+                os.remove(temp_filename)
+            return JSONResponse({"error": f"Erreur upload: {str(e)}"}, status_code=500)
 
-    elif not rawText:
+    elif not rawText or not rawText.strip():
         return JSONResponse({"error": "Aucun texte fourni"}, status_code=400)
 
-    # Lancement de la tâche de fond
+    manager.purge_old()
     background_tasks.add_task(
         process_background_task,
-        client_id, inputType, temp_filename, rawText, language, 
-        model, customPrompt, whisperPrompt, original_filename, request
+        client_id, inputType, temp_filename, rawText, language,
+        model, customPrompt, whisperPrompt, original_filename
     )
 
     return JSONResponse({"status": "processing_started", "message": "Traitement lancé en arrière-plan"})
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
-

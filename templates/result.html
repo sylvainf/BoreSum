@@ -4,6 +4,7 @@
     <title>Résultat - Audio2Reu</title>
     <!-- Librairie Markdown Parser légère -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
     
     <style>
         body { font-family: 'Segoe UI', sans-serif; max-width: 900px; margin: 2rem auto; padding: 1rem; line-height: 1.6; background: #f5f5f5; color: #333; }
@@ -74,7 +75,8 @@
         const htmlContent = marked.parse(rawMarkdown);
         
         // 3. Injection dans la page
-        document.getElementById('rendered-content').innerHTML = htmlContent;
+        // (assaini : le texte vient d'un LLM, on ne l'injecte pas tel quel)
+        document.getElementById('rendered-content').innerHTML = DOMPurify.sanitize(htmlContent);
 
         // Fonctions utilitaires
         function toggleSource() {

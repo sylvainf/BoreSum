@@ -16,7 +16,7 @@ This project uses a **fully asynchronous architecture** with **WebSockets** and 
 
 -   **Start-of-the-Art Infrastructure:** By default, runs on the **DINUM Etalab** inference platform, ensuring data sovereignty and high performance for French public agents.
 -   **Audio Transcription:** Uses **Whisper Large v3** for high-accuracy speech-to-text (multilingual support).
--   **Intelligent Summarization:** Generates structured minutes using **Mistral Small** or **GPT-OSS 120B**.
+-   **Intelligent Summarization:** Generates structured minutes using **Gemma 4 31B** or **GPT-OSS 120B**.
 -   **Real-Time Feedback:** **WebSockets** provide live logs to the user (e.g., "Compressing audio...", "Transcribing...", "Generating summary...").
 -   **Non-Blocking Core:** Heavy I/O tasks (FFmpeg compression, API calls) are handled asynchronously, preventing the server from freezing.
 -   **Multi-Provider Support:** While optimized for Etalab, the system uses the standard OpenAI API format and can be configured to use OpenAI, Groq, or LocalAI.
@@ -27,9 +27,10 @@ This project uses a **fully asynchronous architecture** with **WebSockets** and 
 2.  **Handshake:** The server accepts the file, starts a background task, and responds immediately to the HTTP request to avoid timeout.
 3.  **WebSocket:** The browser connects to a WebSocket channel to listen for progress updates.
 4.  **Processing:**
-    -   **Compression:** If the file is large, `ffmpeg` resample and compresses it (running in a non-blocking thread).
-    -   **Transcription:** The API sends the audio to the Whisper model asynchronously.
-    -   **Summarization:** The transcript is sent to the LLM with a specialized system prompt.
+    -   **Normalization:** `ffmpeg` extracts the audio track and converts it to mono 16 kHz MP3 (~14 MB per hour).
+    -   **Chunking:** Recordings longer than ~12 minutes are split into ~10-minute chunks, cut on silences when possible, so each API request stays small and fast.
+    -   **Transcription:** Chunks are sent to Whisper in parallel (with automatic retries) and reassembled in order.
+    -   **Summarization:** The transcript is sent to the LLM. If it is too long for a single call, detailed notes are first written per part, then merged into the final minutes.
 5.  **Result:** The final HTML report is pushed through the WebSocket and rendered instantly in the browser.
 
 ## ⚙️ Prerequisites
@@ -50,7 +51,19 @@ This project uses a **fully asynchronous architecture** with **WebSockets** and 
     export ALBERT_API_KEY="your_etalab_api_key"
     ```
 
-5.  **Run the application**
+    Optional settings:
+
+    | Variable | Default | Purpose |
+    |---|---|---|
+    | `APP_PASSWORD` | `secret` | Basic Auth password (change it!) |
+    | `ALBERT_BASE_URL` | Albert API | Any OpenAI-compatible endpoint |
+    | `CHUNK_MINUTES` | `10` | Target length of an audio chunk |
+    | `TRANSCRIBE_CONCURRENCY` | `3` | Chunks transcribed in parallel |
+    | `SUMMARY_MAX_CHARS` | `60000` | Above this, the transcript is summarized in several passes |
+    | `SUMMARY_CONCURRENCY` | `3` | Transcript parts summarized in parallel |
+    | `REQUEST_TIMEOUT` | `300` | Timeout (s) of a single API request |
+
+3.  **Run the application**
     ```bash
     python app.py
     ```
