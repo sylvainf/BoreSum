@@ -9,15 +9,19 @@ import secrets
 import tempfile
 import traceback
 from fastapi import FastAPI, UploadFile, File, Form, Request, WebSocket, WebSocketDisconnect, BackgroundTasks, Depends, HTTPException, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 import audio2reu
+import export
 import live
 
 app = FastAPI()
 templates = Jinja2Templates(directory="templates")
+# Feuille de style commune aux pages (aucune donnée sensible : pas d'authentification)
+app.mount("/static", StaticFiles(directory="static"), name="static")
 security = HTTPBasic()
 
 # --- AUTHENTIFICATION ---
@@ -114,7 +118,6 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, since: int = 
             # Le client envoie "done" une fois le résultat affiché : on libère la mémoire
             if await websocket.receive_text() == "done":
                 manager.forget(client_id)
-                live.forget(client_id)
     except WebSocketDisconnect:
         manager.disconnect(client_id, websocket)
 
@@ -217,17 +220,14 @@ LIVE_SEGMENT_MAX_BYTES = 10 * 1024 * 1024
 @app.post("/live/segment")
 async def live_segment(
     username: str = Depends(check_auth),
-    client_id: str = Form(...),
     seq: int = Form(...),
     file: UploadFile = File(...),
     direction: str = Form(""),
     language: str = Form("fr"),
     model: str = Form("gemma"),
     whisperPrompt: str = Form(None),
-    liveSummary: bool = Form(False),
-    summaryVersion: int = Form(0),
 ):
-    """Reçoit un court segment audio, renvoie sa transcription (+ traduction, + compte rendu à jour)."""
+    """Reçoit un court segment audio, renvoie sa transcription (et sa traduction si demandée)."""
     ext = os.path.splitext(file.filename or "")[1] or ".webm"
     temp_filename = os.path.join(tempfile.gettempdir(), f"live_{uuid.uuid4()}{ext}")
     try:
@@ -236,9 +236,8 @@ async def live_segment(
         if os.path.getsize(temp_filename) > LIVE_SEGMENT_MAX_BYTES:
             return JSONResponse({"error": "Segment trop volumineux"}, status_code=413)
         result = await live.process_segment(
-            client_id, temp_filename, seq, direction=direction, language=language,
+            temp_filename, seq, direction=direction, language=language,
             model_key=model, whisper_prompt=whisperPrompt,
-            want_summary=liveSummary, known_version=summaryVersion,
         )
         return JSONResponse(result)
     except Exception as e:
@@ -248,18 +247,28 @@ async def live_segment(
         if os.path.exists(temp_filename):
             os.remove(temp_filename)
 
-@app.post("/live/summary")
-async def live_summary(
+# --- EXPORT ---
+EXPORT_MAX_CHARS = 500_000
+
+@app.post("/export/docx")
+async def export_docx(
     username: str = Depends(check_auth),
-    client_id: str = Form(...),
-    model: str = Form("gemma"),
+    markdown: str = Form(...),
+    title: str = Form(None),
 ):
-    """Force la mise à jour du compte rendu en direct (fin d'enregistrement)."""
+    """Convertit le compte rendu (Markdown) en document Word."""
+    if len(markdown) > EXPORT_MAX_CHARS:
+        return JSONResponse({"error": "Document trop long"}, status_code=413)
     try:
-        return JSONResponse(await live.flush_summary(client_id, model))
+        content = await asyncio.to_thread(export.markdown_to_docx, markdown, title)
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"error": str(e)}, status_code=502)
+        return JSONResponse({"error": str(e)}, status_code=500)
+    return Response(
+        content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": 'attachment; filename="compte-rendu.docx"'},
+    )
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)

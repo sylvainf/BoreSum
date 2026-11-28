@@ -18,7 +18,9 @@ This project uses a **fully asynchronous architecture** with **WebSockets** and 
 -   **Audio Transcription:** Uses **Whisper Large v3** for high-accuracy speech-to-text (multilingual support).
 -   **Intelligent Summarization:** Generates structured minutes using **Gemma 4 31B** or **GPT-OSS 120B**.
 -   **In-Browser Recording:** Record the meeting directly from the page (microphone) instead of uploading a file. The recording can be downloaded as a backup.
--   **Live Mode:** While recording, short audio segments (cut on pauses) are transcribed on the fly, optionally **translated live (EN→FR or FR→EN)**, and **draft minutes are built and updated live**. The final minutes are still produced from the full recording.
+-   **Video Calls:** Capture the sound of a video-conference tab (Chrome/Edge tab sharing) mixed with your microphone, so everyone is recorded and transcribed.
+-   **Live Mode:** While recording, short audio segments (cut on pauses) are transcribed on the fly and optionally **translated live (EN→FR or FR→EN)**, with the latest sentence highlighted. The minutes are produced afterwards from the full recording.
+-   **Exports:** Download the minutes as **Word (.docx)**, **PDF** (browser print dialog) or **Markdown**, and the transcript as plain text.
 -   **Real-Time Feedback:** **WebSockets** provide live logs to the user (e.g., "Compressing audio...", "Transcribing...", "Generating summary...").
 -   **Non-Blocking Core:** Heavy I/O tasks (FFmpeg compression, API calls) are handled asynchronously, preventing the server from freezing.
 -   **Multi-Provider Support:** While optimized for Etalab, the system uses the standard OpenAI API format and can be configured to use OpenAI, Groq, or LocalAI.
@@ -66,7 +68,6 @@ This project uses a **fully asynchronous architecture** with **WebSockets** and 
     | `SUMMARY_MAX_CHARS` | `60000` | Above this, the transcript is summarized in several passes |
     | `SUMMARY_CONCURRENCY` | `3` | Transcript parts summarized in parallel |
     | `REQUEST_TIMEOUT` | `300` | Timeout (s) of a single API request |
-    | `LIVE_SUMMARY_MIN_CHARS` | `1200` | New transcript (chars) needed before the live minutes are refreshed |
 
 3.  **Run the application**
     ```bash

@@ -1,98 +1,139 @@
 <!DOCTYPE html>
-<html>
+<html lang="fr">
 <head>
-    <title>Résultat - Audio2Reu</title>
-    <!-- Librairie Markdown Parser légère -->
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Compte rendu — BoreSum</title>
+    <link rel="stylesheet" href="/static/style.css">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
-    
-    <style>
-        body { font-family: 'Segoe UI', sans-serif; max-width: 900px; margin: 2rem auto; padding: 1rem; line-height: 1.6; background: #f5f5f5; color: #333; }
-        .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
-        
-        h1 { color: #2c3e50; border-bottom: 2px solid #eee; padding-bottom: 10px; }
-        
-        /* Style du contenu Markdown rendu */
-        .markdown-body { 
-            padding: 20px; background: #fff; border: 1px solid #e1e4e8; border-radius: 6px; 
-            font-size: 16px; line-height: 1.6;
-        }
-        .markdown-body h1, .markdown-body h2, .markdown-body h3 { margin-top: 24px; margin-bottom: 16px; font-weight: 600; line-height: 1.25; }
-        .markdown-body h2 { border-bottom: 1px solid #eaecef; padding-bottom: .3em; }
-        .markdown-body ul, .markdown-body ol { padding-left: 2em; }
-        .markdown-body blockquote { color: #6a737d; border-left: .25em solid #dfe2e5; padding: 0 1em; margin: 0; }
-        .markdown-body code { padding: .2em .4em; margin: 0; font-size: 85%; background-color: #f6f8fa; border-radius: 6px; font-family: monospace; }
-        
-        /* Boite Source (cachée par défaut) */
-        #raw-markdown { 
-            display: none; 
-            width: 100%; height: 200px; 
-            background: #2d2d2d; color: #ccc; 
-            padding: 10px; font-family: monospace; 
-            border-radius: 6px; margin-top: 10px;
-        }
-
-        .actions { margin-top: 20px; display: flex; gap: 10px; }
-        .btn { padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: 600; cursor: pointer; border: none; }
-        .btn-primary { background: #3498db; color: white; }
-        .btn-secondary { background: #95a5a6; color: white; }
-        .btn-outline { background: transparent; border: 1px solid #3498db; color: #3498db; }
-        
-        details { margin-top: 20px; background: #f9f9f9; padding: 10px; border-radius: 6px; }
-        summary { cursor: pointer; font-weight: bold; }
-    </style>
 </head>
 <body>
-    <div class="card">
-        <h1>✅ Analyse terminée : {{ filename }}</h1>
-        
-        <!-- Conteneur pour le HTML rendu -->
-        <div id="rendered-content" class="markdown-body"></div>
-        
-        <!-- Source brute (cachée) pour le parsing JS -->
-        <textarea id="source-content" style="display:none;">{{ summary }}</textarea>
-        
-        <!-- Zone code source affichable -->
-        <textarea id="raw-markdown" readonly>{{ summary }}</textarea>
+<div class="page">
+    <header class="app-header">
+        <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>
+        </div>
+        <div>
+            <h1>BoreSum</h1>
+            <p>De l'enregistrement au compte rendu de réunion</p>
+        </div>
+    </header>
 
-        <div class="actions">
-            <a href="/" class="btn btn-primary">⬅️ Analyser un autre fichier</a>
-            <button onclick="toggleSource()" class="btn btn-outline">👁️ Voir/Copier le Markdown brut</button>
-            <button onclick="copyToClipboard()" class="btn btn-secondary">📋 Copier le texte</button>
+    <div class="card">
+        <div class="result-head no-print">
+            <div>
+                <h1>Compte rendu</h1>
+                <p id="source-name">{{ filename }}</p>
+            </div>
+            <a href="/" class="btn">← Nouveau traitement</a>
         </div>
 
-        <details>
-            <summary>Voir la transcription originale (Whisper)</summary>
-            <div style="white-space: pre-wrap; margin-top: 10px; font-size: 0.9em; color: #555;">{{ transcript }}</div>
-        </details>
+        <div class="toolbar">
+            <span class="label">Exporter</span>
+            <button type="button" class="btn btn-primary" onclick="exportDocx(this)">Word (.docx)</button>
+            <button type="button" class="btn" onclick="window.print()">PDF</button>
+            <button type="button" class="btn" onclick="exportMarkdown()">Markdown (.md)</button>
+            <span class="spacer"></span>
+            <button type="button" class="btn" onclick="copyText(rawMarkdown, 'Compte rendu copié')">Copier</button>
+            <button type="button" class="btn" onclick="toggleSource()">Voir le Markdown</button>
+        </div>
+
+        <!-- Conteneur pour le HTML rendu -->
+        <div id="rendered-content" class="markdown-body"></div>
+
+        <!-- Source Markdown (lue par le script, affichable à la demande) -->
+        <textarea id="raw-markdown" readonly>{{ summary }}</textarea>
     </div>
 
-    <script>
-        // 1. Récupération du Markdown brut
-        const rawMarkdown = document.getElementById('source-content').value;
-        
-        // 2. Conversion en HTML via Marked.js
-        const htmlContent = marked.parse(rawMarkdown);
-        
-        // 3. Injection dans la page
-        // (assaini : le texte vient d'un LLM, on ne l'injecte pas tel quel)
-        document.getElementById('rendered-content').innerHTML = DOMPurify.sanitize(htmlContent);
+    <div class="card no-print">
+        <details class="transcript">
+            <summary>Transcription complète</summary>
+            <div class="toolbar">
+                <button type="button" class="btn" onclick="exportTranscript()">Télécharger (.txt)</button>
+                <button type="button" class="btn" onclick="copyText(transcriptText(), 'Transcription copiée')">Copier</button>
+            </div>
+            <div id="transcript-content">{{ transcript }}</div>
+        </details>
+    </div>
+</div>
+<div class="toast" id="toast"></div>
 
-        // Fonctions utilitaires
+    <script>
+        // 1. Markdown brut produit par le modèle
+        const rawMarkdown = document.getElementById('raw-markdown').value;
+
+        // 2. Conversion en HTML (assaini : le texte vient d'un LLM, on ne l'injecte pas tel quel)
+        document.getElementById('rendered-content').innerHTML = DOMPurify.sanitize(marked.parse(rawMarkdown));
+
+        // Nom de base des fichiers exportés, dérivé du fichier source
+        function baseName() {
+            const source = document.getElementById('source-name').textContent.trim();
+            const stem = source === 'Texte brut' ? '' : source.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '-').trim();
+            return (stem ? stem + ' - ' : '') + 'compte rendu';
+        }
+
+        function transcriptText() {
+            return document.getElementById('transcript-content').textContent;
+        }
+
+        function toast(message) {
+            const el = document.getElementById('toast');
+            el.textContent = message;
+            el.classList.add('show');
+            setTimeout(() => el.classList.remove('show'), 1800);
+        }
+
+        function download(blob, name) {
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = name;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        }
+
+        function exportMarkdown() {
+            download(new Blob([rawMarkdown], { type: 'text/markdown;charset=utf-8' }), baseName() + '.md');
+        }
+
+        function exportTranscript() {
+            download(new Blob([transcriptText()], { type: 'text/plain;charset=utf-8' }), baseName().replace(/compte rendu$/, 'transcription') + '.txt');
+        }
+
+        // Le .docx est fabriqué par le serveur à partir du Markdown
+        async function exportDocx(button) {
+            const label = button.textContent;
+            button.disabled = true;
+            button.textContent = 'Préparation…';
+            try {
+                const data = new FormData();
+                data.set('markdown', rawMarkdown);
+                const response = await fetch('/export/docx', { method: 'POST', body: data });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                download(await response.blob(), baseName() + '.docx');
+            } catch (e) {
+                toast("Export Word impossible (" + e.message + ")");
+            } finally {
+                button.disabled = false;
+                button.textContent = label;
+            }
+        }
+
+        function copyText(text, message) {
+            navigator.clipboard.writeText(text).then(() => toast(message));
+        }
+
         function toggleSource() {
             const box = document.getElementById('raw-markdown');
-            box.style.display = box.style.display === 'none' ? 'block' : 'none';
+            box.style.display = box.style.display === 'block' ? 'none' : 'block';
         }
 
-        function copyToClipboard() {
-            const copyText = document.getElementById("raw-markdown");
-            copyText.select();
-            copyText.setSelectionRange(0, 99999); 
-            navigator.clipboard.writeText(copyText.value).then(() => {
-                alert("Markdown copié !");
-            });
-        }
+        // Le PDF passe par la boîte d'impression : on propose un nom de fichier parlant
+        window.addEventListener('beforeprint', () => { document.title = baseName(); });
+        window.addEventListener('afterprint', () => { document.title = 'Compte rendu — BoreSum'; });
     </script>
 </body>
 </html>
-
