@@ -1,6 +1,10 @@
 <!DOCTYPE html>
 <html>
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
     <title>Agent Compte Rendu | BoreSum</title>
     <style>
         body { font-family: 'Segoe UI', sans-serif; max-width: 800px; margin: 2rem auto; padding: 1rem; background: #f5f5f5; color: #333; }
@@ -64,6 +68,39 @@
         
         .how-it-works ol { padding-left: 20px; margin-top: 5px; }
         .how-it-works li { margin-bottom: 5px; }
+
+        /* Source audio : fichier ou enregistrement */
+        .source-switch { display: flex; gap: 10px; margin-bottom: 1rem; }
+        .source-switch label { flex: 1; margin: 0; padding: 10px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer; text-align: center; font-weight: 600; }
+        .source-switch label:has(input:checked) { border-color: #3498db; background: #ebf5fb; color: #2471a3; }
+        .source-switch input { display: none; }
+        .rec-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .rec-btn { padding: 10px 18px; border: none; border-radius: 6px; background: #e74c3c; color: white; font-weight: 600; font-size: 1em; cursor: pointer; }
+        .rec-btn.recording { background: #2c3e50; }
+        #rec-timer { font-family: 'Consolas', monospace; font-size: 1.1em; min-width: 4.5em; }
+        .meter { flex: 1; min-width: 80px; height: 8px; background: #eee; border-radius: 4px; overflow: hidden; }
+        #rec-level { height: 100%; width: 0; background: #27ae60; transition: width 0.1s; }
+        #rec-status { margin-top: 8px; font-size: 0.85em; color: #666; }
+        #rec-result { margin-top: 12px; }
+        #rec-result audio { width: 100%; }
+        .live-options { margin-top: 15px; padding: 12px 15px; background: #f9fafb; border: 1px solid #eee; border-radius: 6px; }
+        .live-options label.inline { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 8px; }
+        .live-options label.inline input { width: auto; }
+        #live-sub { margin-left: 24px; }
+        #live-sub.off { opacity: 0.45; pointer-events: none; }
+        .live-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 15px; }
+        .live-grid.single { grid-template-columns: 1fr; }
+        .live-box { border: 1px solid #e1e4e8; border-radius: 6px; background: #fff; }
+        .live-box h4 { margin: 0; padding: 8px 12px; background: #f6f8fa; border-bottom: 1px solid #e1e4e8; font-size: 0.9em; display: flex; justify-content: space-between; align-items: center; }
+        .live-box h4 button { border: 1px solid #ccc; background: white; border-radius: 4px; cursor: pointer; font-size: 0.85em; padding: 2px 8px; }
+        .live-scroll { height: 180px; overflow-y: auto; padding: 10px 12px; font-size: 0.92em; line-height: 1.5; }
+        .live-scroll span.pending { color: #aaa; }
+        .live-scroll span.failed { color: #e74c3c; }
+        #live-summary-box { margin-top: 12px; }
+        #live-summary-content { max-height: 360px; overflow-y: auto; padding: 4px 16px 12px; font-size: 0.95em; line-height: 1.5; }
+        #live-summary-content h1, #live-summary-content h2, #live-summary-content h3 { font-size: 1.05em; margin: 14px 0 6px; color: #2c3e50; }
+        #live-summary-state { font-weight: normal; color: #888; font-size: 0.9em; }
+        @media (max-width: 600px) { .live-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -84,15 +121,67 @@
 
             <!-- SECTION AUDIO -->
             <div id="audio-section" class="tab-content active">
-                <div class="form-group">
+                <div class="source-switch">
+                    <label><input type="radio" name="audioSource" value="file" checked onchange="switchSource()"> 📁 Importer un fichier</label>
+                    <label><input type="radio" name="audioSource" value="record" onchange="switchSource()"> 🔴 Enregistrer</label>
+                </div>
+
+                <!-- Source : fichier -->
+                <div id="source-file" class="form-group">
                     <label>Fichier Audio (mp3, m4a, wav, mp4) :</label>
                     <input type="file" name="file" accept="audio/*,video/*">
+                </div>
+
+                <!-- Source : enregistrement au micro -->
+                <div id="source-record" style="display:none;">
+                    <div class="rec-bar">
+                        <button type="button" id="btn-rec" class="rec-btn" onclick="toggleRecording()">⏺ Démarrer l'enregistrement</button>
+                        <span id="rec-timer">00:00</span>
+                        <div class="meter"><div id="rec-level"></div></div>
+                    </div>
+                    <div id="rec-status">L'enregistrement reste dans votre navigateur jusqu'au lancement du traitement.</div>
+                    <div id="rec-result" style="display:none;">
+                        <audio id="rec-audio" controls></audio>
+                        <a id="rec-download" href="#">⬇️ Télécharger l'enregistrement</a>
+                    </div>
+
+                    <div class="live-options">
+                        <label class="inline"><input type="checkbox" id="live-enabled" checked onchange="onLiveToggle()"> Suivi en direct (transcription pendant l'enregistrement)</label>
+                        <div id="live-sub">
+                            <div class="form-group">
+                                <label>Traduction en direct :</label>
+                                <select id="live-direction" onchange="onDirectionChange()">
+                                    <option value="" selected>Aucune</option>
+                                    <option value="en-fr">Anglais → Français</option>
+                                    <option value="fr-en">Français → Anglais</option>
+                                </select>
+                            </div>
+                            <label class="inline" style="margin-bottom:0;"><input type="checkbox" id="live-summary" checked> Compte rendu construit en direct</label>
+                        </div>
+                    </div>
+
+                    <div id="live-panel" style="display:none;">
+                        <div class="live-grid" id="live-grid">
+                            <div class="live-box">
+                                <h4>Transcription <button type="button" onclick="copyLive('live-transcript')">📋 Copier</button></h4>
+                                <div id="live-transcript" class="live-scroll"></div>
+                            </div>
+                            <div class="live-box" id="live-translation-box">
+                                <h4><span id="live-translation-title">Traduction</span> <button type="button" onclick="copyLive('live-translation')">📋 Copier</button></h4>
+                                <div id="live-translation" class="live-scroll"></div>
+                            </div>
+                        </div>
+                        <div class="live-box" id="live-summary-box">
+                            <h4><span>Compte rendu en direct <span id="live-summary-state"></span></span> <button type="button" onclick="copyLive('live-summary-content')">📋 Copier</button></h4>
+                            <div id="live-summary-content"></div>
+                        </div>
+                    </div>
                 </div>
 
                 <div style="background: #f9fafb; padding: 15px; border-radius: 6px; border: 1px solid #eee; margin-top: 15px;">
                     <div class="form-group">
                         <label>Langue de l'audio (Whisper) :</label>
-                        <select name="language">
+                        <select name="language" id="language">
                             <option value="fr" selected>Français (fr)</option>
                             <option value="en">Anglais (en)</option>
                             <option value="es">Espagnol (es)</option>
@@ -246,6 +335,294 @@
             };
         }
 
+        // ------------------------------------------------------------------
+        // ENREGISTREMENT AU MICRO + MODE DIRECT
+        // ------------------------------------------------------------------
+        // Deux enregistreurs tournent sur le même micro :
+        //  - fullRecorder : l'enregistrement complet, envoyé au traitement final ;
+        //  - segRecorder  : de courts segments (coupés sur les pauses) envoyés au
+        //    fil de l'eau pour la transcription / traduction / compte rendu en direct.
+        const SEG_MIN_MS = 6000;    // durée minimale d'un segment avant de couper sur une pause
+        const SEG_MAX_MS = 20000;   // coupe forcée si personne ne fait de pause
+        const PAUSE_MS = 500;       // silence considéré comme une pause
+
+        let recording = false, recordedBlob = null, recordedName = '';
+        let mediaStream = null, fullRecorder = null, fullChunks = [], recMime = '';
+        let audioCtx = null, analyser = null, vadBuffer = null, vadTimer = null, clockTimer = null, recStart = 0;
+        let liveOn = false, liveId = '', liveCount = 0, liveSeq = 0, summaryVersion = 0, inflight = [];
+        let segRecorder = null, segStart = 0, lastVoice = 0, segPeak = 0, segHadVoice = false;
+
+        function switchSource() {
+            const source = document.querySelector('input[name="audioSource"]:checked').value;
+            document.getElementById('source-file').style.display = source === 'file' ? 'block' : 'none';
+            document.getElementById('source-record').style.display = source === 'record' ? 'block' : 'none';
+        }
+
+        function onLiveToggle() {
+            document.getElementById('live-sub').classList.toggle('off', !document.getElementById('live-enabled').checked);
+        }
+
+        // La traduction impose la langue parlée : on aligne le choix de langue Whisper
+        function onDirectionChange() {
+            const direction = document.getElementById('live-direction').value;
+            if (direction) document.getElementById('language').value = direction.split('-')[0];
+        }
+
+        function setRecStatus(text, isError) {
+            const el = document.getElementById('rec-status');
+            el.textContent = text;
+            el.style.color = isError ? '#e74c3c' : '#666';
+        }
+
+        function pickMime() {
+            const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+            return candidates.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+        }
+
+        function extFor(mime) {
+            return mime.includes('mp4') ? '.m4a' : mime.includes('ogg') ? '.ogg' : '.webm';
+        }
+
+        function formatClock(ms) {
+            const s = Math.floor(ms / 1000), h = Math.floor(s / 3600);
+            const mmss = String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+            return h ? h + ':' + mmss : mmss;
+        }
+
+        function toggleRecording() {
+            if (recording) stopRecording(); else startRecording();
+        }
+
+        async function startRecording() {
+            if (!navigator.mediaDevices || !window.MediaRecorder) {
+                setRecStatus("Enregistrement impossible : le navigateur exige une page en HTTPS (ou localhost) et un navigateur récent.", true);
+                return;
+            }
+            if (recordedBlob && !confirm("Remplacer l'enregistrement précédent ?")) return;
+            try {
+                mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+            } catch (e) {
+                setRecStatus("Accès au micro refusé ou micro introuvable (" + e.name + ").", true);
+                return;
+            }
+
+            recMime = pickMime();
+            recordedBlob = null;
+            fullChunks = [];
+            fullRecorder = new MediaRecorder(mediaStream, { mimeType: recMime || undefined, audioBitsPerSecond: 48000 });
+            fullRecorder.ondataavailable = e => { if (e.data.size) fullChunks.push(e.data); };
+            fullRecorder.start(5000);
+
+            // Analyse du niveau sonore : vu-mètre + détection des pauses
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 2048;
+            vadBuffer = new Float32Array(analyser.fftSize);
+            audioCtx.createMediaStreamSource(mediaStream).connect(analyser);
+
+            liveOn = document.getElementById('live-enabled').checked;
+            if (liveOn) {
+                const direction = document.getElementById('live-direction').value;
+                const wantSummary = document.getElementById('live-summary').checked;
+                liveId = document.getElementById('client_id').value + '-' + (++liveCount);
+                liveSeq = 0; summaryVersion = 0; inflight = [];
+                document.getElementById('live-transcript').innerHTML = '';
+                document.getElementById('live-translation').innerHTML = '';
+                document.getElementById('live-summary-content').innerHTML = '';
+                document.getElementById('live-summary-state').textContent = wantSummary ? '(en attente de matière…)' : '';
+                document.getElementById('live-translation-box').style.display = direction ? 'block' : 'none';
+                document.getElementById('live-translation-title').textContent =
+                    direction === 'en-fr' ? 'Traduction (français)' : 'Traduction (anglais)';
+                document.getElementById('live-grid').classList.toggle('single', !direction);
+                document.getElementById('live-summary-box').style.display = wantSummary ? 'block' : 'none';
+                document.getElementById('live-panel').style.display = 'block';
+                startSegment();
+            } else {
+                document.getElementById('live-panel').style.display = 'none';
+            }
+
+            recording = true;
+            recStart = performance.now();
+            ['live-enabled', 'live-direction', 'live-summary', 'language'].forEach(id => document.getElementById(id).disabled = true);
+            document.getElementById('rec-result').style.display = 'none';
+            const btn = document.getElementById('btn-rec');
+            btn.textContent = "⏹ Arrêter l'enregistrement";
+            btn.classList.add('recording');
+            setRecStatus("Enregistrement en cours… gardez cet onglet ouvert.");
+            clockTimer = setInterval(() => {
+                document.getElementById('rec-timer').textContent = formatClock(performance.now() - recStart);
+            }, 500);
+            vadTimer = setInterval(vadTick, 100);
+        }
+
+        function vadTick() {
+            analyser.getFloatTimeDomainData(vadBuffer);
+            let sum = 0;
+            for (let i = 0; i < vadBuffer.length; i++) sum += vadBuffer[i] * vadBuffer[i];
+            const rms = Math.sqrt(sum / vadBuffer.length);
+            document.getElementById('rec-level').style.width = Math.min(100, rms * 400) + '%';
+            if (!liveOn || !segRecorder) return;
+
+            // "Voix" = niveau nettement au-dessus du silence, relativement au niveau récent
+            const now = performance.now();
+            segPeak = Math.max(segPeak * 0.995, rms);
+            if (rms > Math.max(0.006, segPeak * 0.2)) {
+                lastVoice = now;
+                segHadVoice = true;
+            }
+            const elapsed = now - segStart;
+            if ((elapsed >= SEG_MIN_MS && segHadVoice && now - lastVoice >= PAUSE_MS) || elapsed >= SEG_MAX_MS) {
+                cutSegment(false);
+            }
+        }
+
+        function startSegment() {
+            const chunks = [];
+            const rec = new MediaRecorder(mediaStream, { mimeType: recMime || undefined, audioBitsPerSecond: 32000 });
+            rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+            rec.chunks = chunks;
+            rec.start();
+            segRecorder = rec;
+            segStart = performance.now();
+            lastVoice = segStart;
+            segHadVoice = false;
+        }
+
+        // Termine le segment courant ; chaque segment est un fichier autonome et décodable.
+        // Le suivant démarre AVANT l'arrêt du précédent pour ne perdre aucun mot.
+        function cutSegment(isLast) {
+            const rec = segRecorder, hadVoice = segHadVoice;
+            if (!rec) return Promise.resolve();
+            segRecorder = null;
+            if (!isLast) startSegment();
+            return new Promise(resolve => {
+                rec.onstop = () => {
+                    // Un segment sans voix n'est pas envoyé (Whisper invente du texte sur du silence)
+                    if (hadVoice && rec.chunks.length) {
+                        sendSegment(new Blob(rec.chunks, { type: rec.mimeType }), liveSeq++);
+                    }
+                    resolve();
+                };
+                rec.stop();
+            });
+        }
+
+        function addLiveSpan(containerId) {
+            const box = document.getElementById(containerId);
+            const span = document.createElement('span');
+            span.className = 'pending';
+            span.textContent = '… ';
+            box.appendChild(span);
+            box.scrollTop = box.scrollHeight;
+            return span;
+        }
+
+        function renderLiveSummary(markdown) {
+            document.getElementById('live-summary-content').innerHTML = DOMPurify.sanitize(marked.parse(markdown));
+            const t = new Date();
+            document.getElementById('live-summary-state').textContent =
+                '(mis à jour à ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ')';
+        }
+
+        function sendSegment(blob, seq) {
+            const form = document.getElementById('mainForm');
+            const direction = document.getElementById('live-direction').value;
+            const wantSummary = document.getElementById('live-summary').checked;
+            // Emplacements créés tout de suite : l'ordre d'affichage reste celui de la parole
+            const textSpan = addLiveSpan('live-transcript');
+            const translationSpan = direction ? addLiveSpan('live-translation') : null;
+
+            const data = new FormData();
+            data.set('client_id', liveId);
+            data.set('seq', seq);
+            data.set('file', blob, 'segment' + extFor(blob.type));
+            data.set('direction', direction);
+            data.set('language', document.getElementById('language').value);
+            data.set('model', form.elements['model'].value);
+            data.set('whisperPrompt', form.elements['whisperPrompt'].value);
+            data.set('liveSummary', wantSummary);
+            data.set('summaryVersion', summaryVersion);
+
+            const request = fetch('/live/segment', { method: 'POST', body: data })
+                .then(async response => {
+                    const json = await response.json();
+                    if (!response.ok) throw new Error(json.error || response.status);
+                    if (!json.text) { textSpan.remove(); if (translationSpan) translationSpan.remove(); }
+                    else {
+                        textSpan.className = ''; textSpan.textContent = json.text + ' ';
+                        if (translationSpan) { translationSpan.className = ''; translationSpan.textContent = json.translation + ' '; }
+                    }
+                    if (json.summary && json.summary_version > summaryVersion) {
+                        summaryVersion = json.summary_version;
+                        renderLiveSummary(json.summary);
+                    }
+                })
+                .catch(e => {
+                    console.error('Segment ' + seq, e);
+                    textSpan.className = 'failed'; textSpan.textContent = '[segment non transcrit] ';
+                    if (translationSpan) translationSpan.remove();
+                });
+            inflight.push(request);
+        }
+
+        async function stopRecording() {
+            recording = false;
+            clearInterval(vadTimer); clearInterval(clockTimer);
+            document.getElementById('rec-level').style.width = '0';
+            const btn = document.getElementById('btn-rec');
+            btn.disabled = true;
+
+            if (liveOn) await cutSegment(true);
+
+            await new Promise(resolve => { fullRecorder.onstop = resolve; fullRecorder.stop(); });
+            mediaStream.getTracks().forEach(t => t.stop());
+            audioCtx.close();
+
+            const type = fullRecorder.mimeType || recMime || 'audio/webm';
+            recordedBlob = new Blob(fullChunks, { type });
+            const d = new Date(), pad = n => String(n).padStart(2, '0');
+            recordedName = `enregistrement-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}h${pad(d.getMinutes())}${extFor(type)}`;
+            const url = URL.createObjectURL(recordedBlob);
+            document.getElementById('rec-audio').src = url;
+            const link = document.getElementById('rec-download');
+            link.href = url; link.download = recordedName;
+            document.getElementById('rec-result').style.display = 'block';
+
+            btn.disabled = false;
+            btn.textContent = "⏺ Nouvel enregistrement";
+            btn.classList.remove('recording');
+            ['live-enabled', 'live-direction', 'live-summary', 'language'].forEach(id => document.getElementById(id).disabled = false);
+            setRecStatus(`Enregistrement prêt (${(recordedBlob.size / 1048576).toFixed(1)} Mo). Cliquez sur « Lancer le Traitement » pour le compte rendu final.`);
+
+            // Dernière mise à jour du compte rendu en direct, une fois tous les segments revenus
+            if (liveOn && document.getElementById('live-summary').checked) {
+                const id = liveId;
+                document.getElementById('live-summary-state').textContent = '(finalisation…)';
+                await Promise.allSettled(inflight);
+                try {
+                    const data = new FormData();
+                    data.set('client_id', id);
+                    data.set('model', document.getElementById('mainForm').elements['model'].value);
+                    const response = await fetch('/live/summary', { method: 'POST', body: data });
+                    const json = await response.json();
+                    if (id !== liveId) return;  // un nouvel enregistrement a démarré entre-temps
+                    if (response.ok && json.summary) { summaryVersion = json.summary_version; renderLiveSummary(json.summary); }
+                    else document.getElementById('live-summary-state').textContent = json.summary === '' ? '(rien à résumer)' : '(mise à jour impossible)';
+                } catch (e) {
+                    document.getElementById('live-summary-state').textContent = '(mise à jour impossible)';
+                }
+            }
+        }
+
+        function copyLive(id) {
+            navigator.clipboard.writeText(document.getElementById(id).innerText.trim());
+        }
+
+        // Évite de perdre un enregistrement en fermant l'onglet par mégarde
+        window.addEventListener('beforeunload', e => {
+            if (!finished && (recording || (recordedBlob && !jobRunning))) { e.preventDefault(); e.returnValue = ''; }
+        });
+
         window.onload = initWebSocket;
 
         async function handleSubmit() {
@@ -253,6 +630,11 @@
             const logBox = document.getElementById('log-container');
             const form = document.getElementById('mainForm');
             
+            const useRecording = document.getElementById('inputType').value === 'audio'
+                && document.querySelector('input[name="audioSource"]:checked').value === 'record';
+            if (useRecording && recording) { alert("Arrêtez d'abord l'enregistrement."); return; }
+            if (useRecording && !recordedBlob) { alert("Aucun enregistrement : démarrez-en un, ou importez un fichier."); return; }
+
             btn.disabled = true;
             btn.textContent = "Traitement en cours...";
             logBox.style.display = 'block';
@@ -260,6 +642,9 @@
 
             try {
                 const formData = new FormData(form);
+                if (useRecording) {
+                    formData.set('file', recordedBlob, recordedName);
+                }
                 const response = await fetch('/process', { method: 'POST', body: formData });
 
                 if (response.ok) {

@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 import audio2reu
+import live
 
 app = FastAPI()
 templates = Jinja2Templates(directory="templates")
@@ -113,6 +114,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, since: int = 
             # Le client envoie "done" une fois le résultat affiché : on libère la mémoire
             if await websocket.receive_text() == "done":
                 manager.forget(client_id)
+                live.forget(client_id)
     except WebSocketDisconnect:
         manager.disconnect(client_id, websocket)
 
@@ -208,6 +210,56 @@ async def process_data(
     )
 
     return JSONResponse({"status": "processing_started", "message": "Traitement lancé en arrière-plan"})
+
+# --- MODE DIRECT (pendant l'enregistrement dans le navigateur) ---
+LIVE_SEGMENT_MAX_BYTES = 10 * 1024 * 1024
+
+@app.post("/live/segment")
+async def live_segment(
+    username: str = Depends(check_auth),
+    client_id: str = Form(...),
+    seq: int = Form(...),
+    file: UploadFile = File(...),
+    direction: str = Form(""),
+    language: str = Form("fr"),
+    model: str = Form("gemma"),
+    whisperPrompt: str = Form(None),
+    liveSummary: bool = Form(False),
+    summaryVersion: int = Form(0),
+):
+    """Reçoit un court segment audio, renvoie sa transcription (+ traduction, + compte rendu à jour)."""
+    ext = os.path.splitext(file.filename or "")[1] or ".webm"
+    temp_filename = os.path.join(tempfile.gettempdir(), f"live_{uuid.uuid4()}{ext}")
+    try:
+        with open(temp_filename, "wb") as buffer:
+            await asyncio.to_thread(shutil.copyfileobj, file.file, buffer)
+        if os.path.getsize(temp_filename) > LIVE_SEGMENT_MAX_BYTES:
+            return JSONResponse({"error": "Segment trop volumineux"}, status_code=413)
+        result = await live.process_segment(
+            client_id, temp_filename, seq, direction=direction, language=language,
+            model_key=model, whisper_prompt=whisperPrompt,
+            want_summary=liveSummary, known_version=summaryVersion,
+        )
+        return JSONResponse(result)
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse({"error": str(e), "seq": seq}, status_code=502)
+    finally:
+        if os.path.exists(temp_filename):
+            os.remove(temp_filename)
+
+@app.post("/live/summary")
+async def live_summary(
+    username: str = Depends(check_auth),
+    client_id: str = Form(...),
+    model: str = Form("gemma"),
+):
+    """Force la mise à jour du compte rendu en direct (fin d'enregistrement)."""
+    try:
+        return JSONResponse(await live.flush_summary(client_id, model))
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse({"error": str(e)}, status_code=502)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -1,14 +1,14 @@
-FROM python:3.9-alpine
+FROM python:3.13-alpine
 
 RUN apk add --no-cache ffmpeg
 # Dossier de travail dans le conteneur
 WORKDIR /app
 
-# Copie des fichiers de dépendances (si vous en avez un, sinon on installe direct)
-# Ici on installe directement pour faire simple
-RUN pip install --no-cache-dir fastapi "uvicorn[standard]" python-multipart jinja2 openai requests
+# Dépendances d'abord (versions figées) : cette couche ne change que si requirements.txt change
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copie de tout le code dans le conteneur
+# Copie du code dans le conteneur (voir .dockerignore pour les exclusions)
 COPY . /app
 
 # Exposition du port 8000
@@ -16,4 +16,3 @@ EXPOSE 8000
 
 # Commande de lancement
 CMD ["python", "app.py"]
-

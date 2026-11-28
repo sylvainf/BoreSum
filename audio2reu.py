@@ -86,6 +86,14 @@ async def _run(*cmd):
     return out, err
 
 
+async def convert_to_mp3(src, dst):
+    """Convertit n'importe quel audio/vidéo (webm, mp4, wav...) en MP3 mono 16 kHz 32 kb/s."""
+    await _run(
+        "ffmpeg", "-nostdin", "-hide_banner", "-y", "-i", src,
+        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", dst,
+    )
+
+
 def compute_cut_points(duration, silences, chunk_seconds=None, window=None):
     """
     Calcule les instants de coupe (en secondes).
@@ -173,6 +181,21 @@ async def _gather_or_cancel(coros):
         raise
 
 
+async def transcribe_file(path, language="fr", prompt=None):
+    """Transcrit UN fichier audio (un seul appel API) et retourne le texte."""
+    args = {
+        "model": TRANSCRIPTION_MODEL,
+        "language": language,
+        "response_format": "text",
+    }
+    if prompt:
+        args["prompt"] = prompt
+    with open(path, "rb") as audio_file:
+        result = await client.audio.transcriptions.create(file=audio_file, **args)
+    text = result if isinstance(result, str) else getattr(result, "text", str(result))
+    return text.strip()
+
+
 async def transcribe_audio(file_path, language="fr", websocket=None, whisper_prompt=None):
     """Transcrit l'audio via l'API, segment par segment si le fichier est long."""
     await log_message(f"🎙️ Début de la transcription (Langue: {language})...", websocket)
@@ -195,23 +218,14 @@ async def transcribe_audio(file_path, language="fr", websocket=None, whisper_pro
         async def transcribe_chunk(index, path):
             nonlocal done
             async with semaphore:
-                args = {
-                    "model": TRANSCRIPTION_MODEL,
-                    "language": language,
-                    "response_format": "text",
-                }
-                if prompt:
-                    args["prompt"] = prompt
                 try:
-                    with open(path, "rb") as audio_file:
-                        result = await client.audio.transcriptions.create(file=audio_file, **args)
+                    text = await transcribe_file(path, language, prompt)
                 except Exception as e:
                     raise RuntimeError(f"Transcription du segment {index + 1}/{total} en échec : {e}") from e
                 done += 1
                 if total > 1:
                     await log_message(f"🎧 Segment transcrit : {done}/{total}", websocket)
-                text = result if isinstance(result, str) else getattr(result, "text", str(result))
-                return text.strip()
+                return text
 
         texts = await _gather_or_cancel(transcribe_chunk(i, p) for i, p in enumerate(chunks))
 
@@ -247,7 +261,7 @@ def split_text(text, max_chars):
     return parts
 
 
-async def _chat(model, system, user, max_tokens=4096):
+async def chat(model, system, user, max_tokens=4096):
     response = await client.chat.completions.create(
         model=model,
         messages=[
@@ -276,7 +290,7 @@ async def _summarize_in_parts(text, model, system_instruction, part_chars, webso
     async def notes_for(index, part):
         nonlocal done
         async with semaphore:
-            notes = await _chat(
+            notes = await chat(
                 model, PARTIAL_NOTES_PROMPT,
                 f"Extrait {index + 1}/{total} de la transcription :\n\n{part}",
                 max_tokens=2048,
@@ -287,7 +301,7 @@ async def _summarize_in_parts(text, model, system_instruction, part_chars, webso
 
     notes = await _gather_or_cancel(notes_for(i, p) for i, p in enumerate(parts))
     await log_message("🧩 Rédaction du compte rendu final...", websocket)
-    return await _chat(
+    return await chat(
         model, system_instruction,
         "Voici des notes détaillées, dans l'ordre chronologique, prises sur la transcription "
         f"d'une même réunion découpée en {total} parties. Rédige un compte rendu unique et "
@@ -305,7 +319,7 @@ async def generate_compte_rendu(text, model_key="gemma", custom_prompt=None, web
 
     if len(text) <= SUMMARY_MAX_CHARS:
         try:
-            return await _chat(selected_model, system_instruction, f"Voici le texte à synthétiser :\n\n{text}")
+            return await chat(selected_model, system_instruction, f"Voici le texte à synthétiser :\n\n{text}")
         except openai.APIStatusError as e:
             # 400 / 413 / 422 : requête refusée, typiquement contexte du modèle dépassé
             if e.status_code not in (400, 413, 422):
